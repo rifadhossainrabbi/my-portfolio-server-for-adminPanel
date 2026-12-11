@@ -5,7 +5,7 @@ const port = 5000;
 
 require('dotenv').config();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
 const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 
@@ -31,6 +31,129 @@ async function run() {
 
     const database = client.db('portfolio_db');
     const porjectsCollection = database.collection('projects');
+    const settingsCollection = database.collection('settings');
+
+    // Site settings (Hero image & Resume PDF)
+    app.get('/settings', async (req, res) => {
+      try {
+        const doc = await settingsCollection.findOne(
+          { key: 'site_profile' },
+          { projection: { resumeBase64: 0, heroImageBase64: 0 } },
+        );
+        res.send({
+          heroImageUrl: doc?.heroImageUrl || null,
+          hasCustomHeroImage: Boolean(
+            doc?.hasCustomHeroImage || doc?.heroImageUrl,
+          ),
+          heroImageUpdatedAt: doc?.heroImageUpdatedAt || null,
+          hasCustomResume: Boolean(doc?.hasCustomResume),
+          resumeFileName: doc?.resumeFileName || null,
+          resumeUpdatedAt: doc?.resumeUpdatedAt || null,
+        });
+      } catch (error) {
+        res.status(500).send({ message: 'Failed to load settings' });
+      }
+    });
+
+    app.patch('/settings', async (req, res) => {
+      try {
+        const updateSet = {};
+        const updateUnset = {};
+
+        if (Object.prototype.hasOwnProperty.call(req.body, 'heroImageUrl')) {
+          if (req.body.heroImageUrl) {
+            updateSet.heroImageUrl = req.body.heroImageUrl;
+            updateSet.hasCustomHeroImage = true;
+            updateSet.heroImageUpdatedAt = Date.now();
+            updateUnset.heroImageBase64 = '';
+            updateUnset.heroImageMimeType = '';
+          } else {
+            updateUnset.heroImageUrl = '';
+            updateUnset.heroImageBase64 = '';
+            updateUnset.heroImageMimeType = '';
+            updateUnset.heroImageUpdatedAt = '';
+            updateSet.hasCustomHeroImage = false;
+          }
+        } else if (req.body.heroImageBase64) {
+          updateSet.heroImageBase64 = req.body.heroImageBase64;
+          updateSet.heroImageMimeType =
+            req.body.heroImageMimeType || 'image/png';
+          updateSet.hasCustomHeroImage = true;
+          updateSet.heroImageUpdatedAt = Date.now();
+          updateUnset.heroImageUrl = '';
+        }
+
+        if (req.body.resetResume) {
+          updateUnset.resumeBase64 = '';
+          updateUnset.resumeFileName = '';
+          updateUnset.resumeMimeType = '';
+          updateUnset.resumeUpdatedAt = '';
+          updateSet.hasCustomResume = false;
+        } else if (req.body.resumeBase64) {
+          updateSet.resumeBase64 = req.body.resumeBase64;
+          updateSet.resumeFileName = req.body.resumeFileName || 'resume.pdf';
+          updateSet.resumeMimeType =
+            req.body.resumeMimeType || 'application/pdf';
+          updateSet.resumeUpdatedAt = Date.now();
+          updateSet.hasCustomResume = true;
+        }
+
+        const updateQuery = {};
+        if (Object.keys(updateSet).length > 0) updateQuery.$set = updateSet;
+        if (Object.keys(updateUnset).length > 0) updateQuery.$unset = updateUnset;
+
+        if (Object.keys(updateQuery).length === 0) {
+          return res.status(400).send({ message: 'No valid settings fields provided' });
+        }
+
+        const result = await settingsCollection.updateOne(
+          { key: 'site_profile' },
+          updateQuery,
+          { upsert: true },
+        );
+        res.send(result);
+      } catch (error) {
+        res.status(500).send({ message: 'Failed to update settings' });
+      }
+    });
+
+    app.get('/hero-image', async (req, res) => {
+      try {
+        const doc = await settingsCollection.findOne({ key: 'site_profile' });
+        if (!doc || !doc.heroImageBase64) {
+          return res.status(404).send({ message: 'No custom hero image uploaded' });
+        }
+        const imgBuffer = Buffer.from(doc.heroImageBase64, 'base64');
+        res.setHeader('Content-Type', doc.heroImageMimeType || 'image/png');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(imgBuffer);
+      } catch (error) {
+        res.status(500).send({ message: 'Failed to load hero image' });
+      }
+    });
+
+    app.get('/resume', async (req, res) => {
+      try {
+        const doc = await settingsCollection.findOne({ key: 'site_profile' });
+        if (!doc || !doc.resumeBase64) {
+          return res.status(404).send({ message: 'No custom resume uploaded' });
+        }
+        const pdfBuffer = Buffer.from(doc.resumeBase64, 'base64');
+        const safeFileName = (doc.resumeFileName || 'resume.pdf').replace(
+          /[^a-zA-Z0-9._-]/g,
+          '_',
+        );
+        res.setHeader('Content-Type', doc.resumeMimeType || 'application/pdf');
+        res.setHeader(
+          'Content-Disposition',
+          `inline; filename="${safeFileName}"`,
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(pdfBuffer);
+      } catch (error) {
+        res.status(500).send({ message: 'Failed to load resume' });
+      }
+    });
 
     // ১. সব প্রজেক্ট নিয়ে আসার রুট
     app.get('/projects', async (req, res) => {
